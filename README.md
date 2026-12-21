@@ -23,13 +23,16 @@ a different button depending on whether anyone is home.
 
 ## Manage sounds
 
+- Press **Stop All Sounds** on the **Little Sound Alerts** device in Home
+  Assistant to stop the current sound or preview and clear any queued sounds.
+  You can also add the button to a dashboard or use **Button: Press** in an automation.
 - Use mono or stereo uncompressed PCM WAV files up to 10 minutes. Uploads
   can be up to 256 MiB. Uploaded copies live in app storage.
 - My media files stay in /media. Moving or renaming a source file breaks
   the link. Remove and add it again, then update any affected automations.
 - Edit preserves the button identity. Remove deletes the button and any
-  uploaded copy, leaving original My media files intact. Remove all buttons
-  while connected before uninstalling to clear retained discovery messages.
+  uploaded copy and clears that sound's retained discovery message when
+  connected, leaving original My media files intact.
 - Playback uses one local PulseAudio output. Network media players are not
   targets. The volume applies to each playback stream. Alerts play in sequence.
 - MQTT connected means the broker connection works. If buttons are missing,

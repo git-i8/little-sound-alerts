@@ -1,4 +1,5 @@
 import asyncio, json, os, uuid, wave
+from contextlib import suppress
 from pathlib import Path
 from aiohttp import web, ClientSession
 import paho.mqtt.client as mqtt
@@ -12,6 +13,7 @@ state = {"id": uuid.uuid4().hex[:12], "sink": "", "sounds": {}, "removed": []}
 client = None
 status = "Connecting to MQTT…"
 lock = asyncio.Lock()
+playback_stopped = asyncio.Event()
 
 
 def save():
@@ -28,18 +30,34 @@ def topic(key):
     return f"homeassistant/button/lsa_{state['id']}/{key}/config"
 
 
+def advertise_button(key, name, icon, command_topic):
+    payload = dict(name=name, unique_id="lsa_" + state["id"] + "_" + key,
+                   icon=icon, command_topic=command_topic,
+                   availability_topic=base()+"/status",
+                   device=dict(identifiers=[base()], name="Little Sound Alerts"))
+    client.publish(topic(key), json.dumps(payload), qos=1, retain=True)
+
+
 def advertise():
     if not client or not client.is_connected():
         return
     for key in state["removed"]:
         client.publish(topic(key), "", qos=1, retain=True)
     for key, sound in state["sounds"].items():
-        payload = dict(name=sound["name"], unique_id="lsa_" + state["id"] + "_" + key,
-                       icon="mdi:volume-high", command_topic=base()+"/play/"+key,
-                       availability_topic=base()+"/status",
-                       device=dict(identifiers=[base()], name="Little Sound Alerts"))
-        client.publish(topic(key), json.dumps(payload), qos=1, retain=True)
+        advertise_button(key, sound["name"], "mdi:volume-high", base()+"/play/"+key)
+    advertise_button("stop_all", "Stop All Sounds", "mdi:stop-circle-outline", base()+"/stop")
     client.publish(base()+"/status", "online", retain=True)
+
+
+def handle_press(command_topic):
+    global playback_stopped
+    if command_topic == base()+"/stop":
+        # Active and queued sounds keep this event. New requests get a fresh one.
+        playback_stopped.set()
+        playback_stopped = asyncio.Event()
+    else:
+        key = command_topic.rsplit("/", 1)[-1]
+        asyncio.create_task(trigger(key, playback_stopped))
 
 
 SERVICE_URL = "http://supervisor/services/mqtt"
@@ -51,7 +69,7 @@ async def broker():
 
     def connected(c, userdata, flags, reason, props):
         if not reason.is_failure:
-            c.subscribe([(base()+"/play/+", 0), ("homeassistant/status", 0)])
+            c.subscribe([(base()+"/play/+", 0), (base()+"/stop", 0), ("homeassistant/status", 0)])
             loop.call_soon_threadsafe(advertise)
 
     def received(c, userdata, msg):
@@ -59,7 +77,7 @@ async def broker():
             if msg.payload == b"online":
                 loop.call_soon_threadsafe(advertise)
         elif not msg.retain and msg.payload == b"PRESS":
-            asyncio.run_coroutine_threadsafe(trigger(msg.topic.split("/")[-1]), loop)
+            loop.call_soon_threadsafe(handle_press, msg.topic)
 
     while True:
         try:
@@ -116,26 +134,40 @@ def check(path):
         raise ValueError("Use an uncompressed PCM WAV")
 
 
-async def play(sound):
-    path = DATA / sound["upload"] if "upload" in sound else local(sound["media"])
-    duration = await asyncio.to_thread(check, path)
+async def play(sound, stopped):
     cmd = ["paplay", "--volume="+str(round(sound["volume"]*65536/100))]
     if state["sink"]:
         cmd.append("--device="+state["sink"])
     async with lock:
+        if stopped.is_set():
+            return
+        path = DATA / sound["upload"] if "upload" in sound else local(sound["media"])
+        duration = await asyncio.to_thread(check, path)
+        if stopped.is_set():
+            return
         proc = await asyncio.create_subprocess_exec(*cmd, str(path))
+        finished = asyncio.create_task(proc.wait())
+        stop_requested = asyncio.create_task(stopped.wait())
         try:
-            if await asyncio.wait_for(proc.wait(), max(70, duration + 10)):
+            await asyncio.wait((finished, stop_requested), timeout=max(70, duration + 10),
+                               return_when=asyncio.FIRST_COMPLETED)
+            if stopped.is_set():
+                return
+            if not finished.done():
+                raise ValueError("Playback timed out")
+            if finished.result():
                 raise ValueError("Playback failed. Check the audio output.")
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise ValueError("Playback timed out")
+        finally:
+            stop_requested.cancel()
+            if proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+            await asyncio.gather(finished, stop_requested, return_exceptions=True)
 
 
-async def trigger(key):
+async def trigger(key, stopped):
     try:
-        await play(state["sounds"][key])
+        await play(state["sounds"][key], stopped)
     except Exception as exc:
         print("Playback failed:", exc)
 
@@ -222,7 +254,7 @@ async def change(request):
         key = (await request.json())["key"]
         sound = state["sounds"][key]
         if action == "play":
-            await play(sound)
+            await play(sound, playback_stopped)
             return web.json_response({})
         if action != "remove":
             raise web.HTTPNotFound()

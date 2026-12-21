@@ -1,8 +1,25 @@
 import asyncio, tempfile, wave, os, json
 from pathlib import Path
+from unittest.mock import patch
 from amqtt.broker import Broker
 from aiohttp import web
 import app
+
+
+class PlaybackStub:
+ def __init__(self):
+  self.returncode=None
+  self.stopped=asyncio.Event()
+
+ async def wait(self):
+  await self.stopped.wait()
+  return self.returncode
+
+ def kill(self):
+  self.returncode=-9
+  self.stopped.set()
+
+
 async def run():
  tmp=tempfile.TemporaryDirectory()
  app.DATA=Path(tmp.name).resolve()
@@ -24,15 +41,14 @@ async def run():
  a.cleanup_ctx.clear()
  a.middlewares.clear()
  a.router.add_get('/info',mqttinfo)
- logs=[]
- async def play(s): logs.append(s['name'])
- app.play=play
  runner=web.AppRunner(a)
  await runner.setup()
  await web.TCPSite(runner,'127.0.0.1',18099).start()
  ctx=app.lifecycle(a); await anext(ctx)
  async with app.ClientSession('http://127.0.0.1:18099/') as session:
   await asyncio.sleep(.4)
+  stop=json.loads(broker.retained_messages[app.topic('stop_all')].data)
+  assert stop['name']=='Stop All Sounds'
   async def post(url,**body):
    r=await session.post(url,json=body)
    assert r.status==200,await r.text()
@@ -41,10 +57,30 @@ async def run():
   k=next(iter(app.state['sounds']))
   assert app.topic(k) in broker.retained_messages
   payload=json.loads(broker.retained_messages[app.topic(k)].data)
-  app.client.publish(payload['command_topic'],'PRESS')
-  await asyncio.sleep(.3)
-  assert logs==['Chime'],logs
-  await post('edit',key=k,name='New name',volume=10)
+  assert payload['device']==stop['device'] and payload['unique_id']!=stop['unique_id']
+
+  started=asyncio.Queue()
+  async def start_player(*cmd):
+   proc=PlaybackStub()
+   started.put_nowait((cmd,proc))
+   return proc
+
+  with patch.object(app.asyncio,'create_subprocess_exec',start_player):
+   app.client.publish(payload['command_topic'],'PRESS')
+   cmd,current=await asyncio.wait_for(started.get(),3)
+   assert Path(cmd[-1])==wav
+   app.client.publish(payload['command_topic'],'PRESS')
+   app.client.publish(stop['command_topic'],'PRESS')
+   await asyncio.wait_for(current.stopped.wait(),3)
+
+   await post('edit',key=k,name='New name',volume=10)
+   preview=asyncio.create_task(post('play',key=k))
+   cmd,current=await asyncio.wait_for(started.get(),3)
+   assert '--volume=6554' in cmd
+   app.client.publish(stop['command_topic'],'PRESS')
+   await asyncio.wait_for(preview,3)
+   assert current.stopped.is_set() and started.empty()
+
   assert k in app.state['sounds']
   await post('remove',key=k)
   await asyncio.sleep(.2)
