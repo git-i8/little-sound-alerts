@@ -1,0 +1,40 @@
+# Little Sound Alerts
+
+Turn WAV files into Home Assistant buttons. Pick a sound, set its volume and
+use **Button → Press** in any automation. All sound settings live in the app.
+
+## Install
+
+1. Use Home Assistant OS on amd64 or aarch64. For automatic buttons, install
+   and start **Mosquitto broker** from Settings → Apps if needed. Under
+   Settings → Devices & services, configure the discovered **MQTT** integration.
+   Keep discovery enabled with its standard homeassistant prefix.
+2. In Settings → Apps → Install app → ⋮ → Repositories, paste the Git URL
+   of this repository. Install **Little Sound Alerts**, start it and open its web UI.
+3. Choose an audio output or leave **System default**. Connect Bluetooth
+   speakers separately and use Refresh to update the output list.
+4. Select **Add sound**. Pick an existing WAV from My media or upload one.
+   Set a button name and volume, save, then choose **Play** to test.
+5. In an automation, set any trigger. Under **Then do → Add action**, search
+   for **Button: Press** and select your new sound as the target.
+
+For example, add Doorbell and Dog bark, then use a Choose action to press
+a different button depending on whether anyone is home.
+
+## Manage sounds
+
+- Use mono or stereo uncompressed PCM WAV files up to 60 seconds. Uploads
+  must be under 16 MiB. Uploaded copies live in app storage.
+- My media files stay in /media. Moving or renaming a source file breaks
+  the link. Remove and add it again, then update any affected automations.
+- Edit preserves the button identity. Remove deletes the button and any
+  uploaded copy, leaving original My media files intact. Remove all buttons
+  while connected before uninstalling to clear retained discovery messages.
+- Playback uses one local PulseAudio output. Network media players are not
+  targets. The volume applies to each playback stream. Alerts play in sequence.
+- MQTT connected means the broker connection works. If buttons are missing,
+  check that Home Assistant uses the same broker and discovery is enabled.
+  The app reads broker settings from Supervisor. Standalone external brokers
+  without Supervisor service registration are unsupported. Preview works offline.
+- Version 2 replaces the original script interface. Recreate old alerts in
+  the UI and change their automation actions to Button: Press.

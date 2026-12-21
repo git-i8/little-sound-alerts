@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Little Sound Alerts</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:5vh 5vw;max-width:900px;background:#f3f6f7;color:#162b35;font:16px/1.5 system-ui}h1{letter-spacing:-1.3px;line-height:1.15;margin:8px 0}h2{font-size:19px;margin:0}small,p{color:#516774}small{display:block;overflow-wrap:anywhere}section,article,dialog{border:1px solid #dce5e8;background:white;border-radius:18px;padding:20px;margin:15px 0}dialog{margin:auto;width:min(440px,94vw);color:inherit}dialog::backdrop{background:#10253588}.row,article{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.wide{flex:1;min-width:125px}strong{overflow-wrap:anywhere}input,select,button{font:inherit;border-radius:10px;padding:10px;border:1px solid #cbd9dc;background:white;max-width:100%}select,input{display:block;width:100%;accent-color:#007969}button{cursor:pointer;font-weight:600;color:#175956;border:0;background:#e7f4f1;padding:10px 15px}button:hover{filter:brightness(.93)}.primary{background:#006c60;color:white}.danger{color:#9e3737;background:#fff0ed}label{display:block;margin:16px 0;font-size:14px;font-weight:600}#status{color:#945319;font-size:14px}#status.ok{color:#007160}#notice{position:fixed;bottom:15px;left:5%;max-width:90%;background:#173542;color:white;padding:12px 18px;border-radius:12px}#notice:empty{display:none}header{margin:32px 0 12px}input[type=range]{padding:0}
+</style>
+<body>
+<div id="status">Connecting…</div>
+<h1>Little Sound Alerts</h1>
+<p>Each sound becomes a button in Home Assistant.</p>
+<section class="row"><b>Audio output</b><select class="wide" aria-label="Audio output" id="sink"></select><button id="refresh">Refresh</button></section>
+<header class="row"><h2 class="wide">Your sounds</h2><button class="primary" id="add">＋ Add sound</button></header>
+<main></main>
+<small>In an automation, choose Then do → Button → Press and select your sound.</small>
+<dialog><form>
+<h2 id="title">Add sound</h2>
+<div id="sources">
+<label>Source<select id="source"><option value="add">My media</option><option value="upload">Upload WAV</option></select></label>
+<label id="pick">WAV file<select id="media"></select></label>
+<label id="send">WAV file · under 16 MiB<input type="file" accept=".wav" id="file"></label>
+<small>Uncompressed PCM WAV · mono or stereo · up to 60 seconds</small>
+</div>
+<label>Button name<input id="label" required maxlength="64" placeholder="Doorbell"></label>
+<label>Volume · <output id="percent"></output><input type="range" id="vol" min="0" max="100"></label>
+<p id="error" role="alert"></p>
+<div class="row"><button type="button" id="cancel">Cancel</button><button class="primary wide">Save sound</button></div>
+</form></dialog>
+<div id="notice" role="status"></div>
+<script>
+const $=id=>document.getElementById(id), dialog=document.querySelector('dialog'), main=document.querySelector('main')
+let key='',timer
+function notify(msg){$('notice').textContent=msg;clearTimeout(timer);timer=setTimeout(()=>$('notice').textContent='',5000)}
+async function api(path,body){
+ const r=await fetch('./'+path,body===undefined?{}:{method:'POST',headers:{'X-LSA':'1','Content-Type':body instanceof File?'audio/wav':'application/json'},body:body instanceof File?body:JSON.stringify(body)})
+ if(r.status===413)throw Error('File too large')
+ const data=await r.json()
+ if(!r.ok)throw Error(data.error||'Request failed')
+ return data
+}
+function button(text,fn,style=''){
+ const el=document.createElement('button');el.textContent=text;el.className=style
+ el.onclick=async()=>{el.disabled=true;try{await fn()}catch(e){notify(e.message)}finally{el.disabled=false}}
+ return el
+}
+async function statusCheck(){
+ try{const s=await api('api?status');$('status').textContent='●  '+s.status;$('status').className=s.online?'ok':''}
+ catch{$('status').textContent='Connection lost';$('status').className=''}
+}
+async function load(){
+ const d=await api('api')
+ $('sink').replaceChildren(new Option('System default',''),...d.outputs.map(x=>new Option(x,x)))
+ if(d.sink&&!d.outputs.includes(d.sink))$('sink').add(new Option('Unavailable · '+d.sink,d.sink))
+ $('sink').value=d.sink
+ $('media').replaceChildren(new Option(d.files.length?'Select a WAV':'No WAV files found',''),...d.files.map(x=>new Option(x,x)))
+ main.replaceChildren()
+ if(!Object.keys(d.sounds).length){const empty=document.createElement('section');empty.textContent='Add your first WAV from My media or upload one from this device.';main.append(empty)}
+ for(const [id,s] of Object.entries(d.sounds)){
+ const row=document.createElement('article'), info=document.createElement('div'), name=document.createElement('strong'),meta=document.createElement('small')
+ info.className='wide';name.textContent=s.name;meta.textContent=s.volume+'% · '+(s.media||'Uploaded WAV');info.append(name,meta)
+ row.append(info,button('▶ Play',()=>api('play',{key:id})),button('Edit',()=>edit(id,s)),button('Remove',async()=>{
+ if(confirm('Remove '+s.name+' and its button? '+(s.media?'The original file will stay in My media.':'The uploaded copy will be deleted.'))){await api('remove',{key:id});await load()}
+ },'danger'));main.append(row)
+ }
+}
+function edit(id='',s={}){
+ key=id;$('sources').hidden=!!id;$('title').textContent=id?'Edit sound':'Add sound'
+ $('label').value=s.name||'';$('vol').value=s.volume??50;$('vol').oninput()
+ $('media').value='';$('file').value='';$('error').textContent=''
+ $('source').value=$('media').options.length>1?'add':'upload';$('source').onchange();dialog.showModal()
+}
+$('source').onchange=()=>{$('pick').hidden=$('source').value==='upload';$('send').hidden=!$('pick').hidden}
+$('vol').oninput=()=>$('percent').textContent=$('vol').value+'%'
+for(const id of ['media','file'])$(id).onchange=()=>{$('label').value=$(id).value.split(/[\\/]/).pop().replace(/\.wav$/i,'').replace(/[_-]/g,' ')}
+$('add').onclick=()=>edit();$('cancel').onclick=()=>dialog.close()
+$('refresh').onclick=()=>load().catch(e=>notify(e.message))
+$('sink').onchange=()=>api('output',{sink:$('sink').value}).catch(e=>{notify(e.message);load()})
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault();const submit=e.target.querySelector('.primary');submit.disabled=true
+ try{
+ const data={name:$('label').value,volume:+$('vol').value}
+ if(key)await api('edit',{...data,key})
+ else if($('source').value==='upload'){
+ const f=$('file').files[0];if(!f)throw Error('Choose a WAV file')
+ await api('upload?'+new URLSearchParams(data),f)
+ }else{if(!$('media').value)throw Error('Select a WAV file');await api('add',{...data,media:$('media').value})}
+ dialog.close();await load()
+ }catch(err){$('error').textContent=err.message}finally{submit.disabled=false}
+}
+statusCheck();setInterval(statusCheck,10000);$('refresh').onclick()
+</script></body></html>
