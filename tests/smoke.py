@@ -34,9 +34,13 @@ async def run():
  broker=Broker({'listeners':{'default':{'type':'tcp','bind':'127.0.0.1:18883'}}})
  await broker.start()
  os.environ['SUPERVISOR_TOKEN']='test'
+ broker_available=False
  async def mqttinfo(r):
+  if not broker_available:
+   return web.json_response({'result':'error','message':'Service not enabled'},status=400)
   return web.json_response({'data':dict(username='a',password='b',host='127.0.0.1',port=18883)})
  app.SERVICE_URL="http://127.0.0.1:18099/info"
+ app.MQTT_SETUP_RETRY_SECONDS=.1
  a=app.create()
  a.cleanup_ctx.clear()
  a.middlewares.clear()
@@ -46,7 +50,23 @@ async def run():
  await web.TCPSite(runner,'127.0.0.1',18099).start()
  ctx=app.lifecycle(a); await anext(ctx)
  async with app.ClientSession('http://127.0.0.1:18099/') as session:
-  await asyncio.sleep(.4)
+  async def wait_for_status(expected):
+   async with asyncio.timeout(3):
+    while True:
+     async with session.get('api?status') as response:
+      status=await response.json()
+     if expected in status['status']:
+      return status
+     await asyncio.sleep(.05)
+
+  offline=await wait_for_status('HTTP 400')
+  assert not offline['online'] and 'Mosquitto' in offline['status']
+  broker_available=True
+  online=await wait_for_status('MQTT connected')
+  assert online['online']
+  async with asyncio.timeout(3):
+   while app.topic('stop_all') not in broker.retained_messages:
+    await asyncio.sleep(.05)
   stop=json.loads(broker.retained_messages[app.topic('stop_all')].data)
   assert stop['name']=='Stop All Sounds'
   async def post(url,**body):

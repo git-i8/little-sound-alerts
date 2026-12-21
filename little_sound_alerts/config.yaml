@@ -1,5 +1,5 @@
 name: Little Sound Alerts
-version: "2.2.0"
+version: "2.2.1"
 slug: little_sound_alerts
 description: Turn WAV files into Home Assistant buttons and play them on a local audio output.
 arch: [amd64, aarch64]

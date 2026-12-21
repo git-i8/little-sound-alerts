@@ -1,7 +1,7 @@
 import asyncio, json, os, uuid, wave
 from contextlib import suppress
 from pathlib import Path
-from aiohttp import web, ClientSession
+from aiohttp import web, ClientResponseError, ClientSession
 import paho.mqtt.client as mqtt
 
 DATA = Path("/data")
@@ -61,6 +61,7 @@ def handle_press(command_topic):
 
 
 SERVICE_URL = "http://supervisor/services/mqtt"
+MQTT_SETUP_RETRY_SECONDS = 15
 
 
 async def broker():
@@ -103,9 +104,19 @@ async def broker():
                     break
             await asyncio.to_thread(c.loop_stop)
         except Exception as exc:
-            print("MQTT setup:", type(exc).__name__)
-            status = "Enable Mosquitto broker and MQTT integration for buttons"
-            await asyncio.sleep(15)
+            if isinstance(exc, ClientResponseError):
+                advice = {
+                    400: "Check that the Mosquitto broker app is installed and running.",
+                    401: "Restart Little Sound Alerts and check the Supervisor logs.",
+                    403: "Check the Supervisor logs for MQTT service access errors.",
+                }.get(exc.status, "Check the Supervisor logs.")
+                message = f"Supervisor MQTT lookup failed (HTTP {exc.status}). {advice}"
+            else:
+                message = f"MQTT setup failed ({type(exc).__name__}). Check the broker and Supervisor logs."
+            if message != status:
+                print(message, flush=True)
+            status = message
+            await asyncio.sleep(MQTT_SETUP_RETRY_SECONDS)
 
 
 def local(name):
