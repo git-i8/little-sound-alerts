@@ -50,6 +50,16 @@ async def run():
  await web.TCPSite(runner,'127.0.0.1',18099).start()
  ctx=app.lifecycle(a); await anext(ctx)
  async with app.ClientSession('http://127.0.0.1:18099/') as session:
+  async def post(url,**body):
+   async with session.post(url,json=body) as response:
+    assert response.status==200,await response.text()
+
+  started=asyncio.Queue()
+  async def start_player(*cmd):
+   proc=PlaybackStub()
+   started.put_nowait((cmd,proc))
+   return proc
+
   async def wait_for_status(expected):
    async with asyncio.timeout(3):
     while True:
@@ -61,6 +71,16 @@ async def run():
 
   offline=await wait_for_status('HTTP 400')
   assert not offline['online'] and 'Mosquitto' in offline['status']
+  await post('add',name='Offline preview',media='Chime.wav',volume=20)
+  k=next(iter(app.state['sounds']))
+  with patch.object(app.asyncio,'create_subprocess_exec',start_player):
+   preview=asyncio.create_task(post('play',key=k))
+   _,current=await asyncio.wait_for(started.get(),3)
+   await post('stop')
+   await asyncio.wait_for(preview,3)
+   assert current.stopped.is_set()
+  await post('remove',key=k)
+
   broker_available=True
   online=await wait_for_status('MQTT connected')
   assert online['online']
@@ -69,21 +89,12 @@ async def run():
     await asyncio.sleep(.05)
   stop=json.loads(broker.retained_messages[app.topic('stop_all')].data)
   assert stop['name']=='Stop All Sounds'
-  async def post(url,**body):
-   r=await session.post(url,json=body)
-   assert r.status==200,await r.text()
   await post('add',name='Chime',media='Chime.wav',volume=20)
   await asyncio.sleep(.2)
   k=next(iter(app.state['sounds']))
   assert app.topic(k) in broker.retained_messages
   payload=json.loads(broker.retained_messages[app.topic(k)].data)
   assert payload['device']==stop['device'] and payload['unique_id']!=stop['unique_id']
-
-  started=asyncio.Queue()
-  async def start_player(*cmd):
-   proc=PlaybackStub()
-   started.put_nowait((cmd,proc))
-   return proc
 
   with patch.object(app.asyncio,'create_subprocess_exec',start_player):
    app.client.publish(payload['command_topic'],'PRESS')

@@ -49,12 +49,16 @@ def advertise():
     client.publish(base()+"/status", "online", retain=True)
 
 
-def handle_press(command_topic):
+def stop_all_sounds():
     global playback_stopped
+    # Active and queued sounds keep this event. New requests get a fresh one.
+    playback_stopped.set()
+    playback_stopped = asyncio.Event()
+
+
+def handle_press(command_topic):
     if command_topic == base()+"/stop":
-        # Active and queued sounds keep this event. New requests get a fresh one.
-        playback_stopped.set()
-        playback_stopped = asyncio.Event()
+        stop_all_sounds()
     else:
         key = command_topic.rsplit("/", 1)[-1]
         asyncio.create_task(trigger(key, playback_stopped))
@@ -235,6 +239,9 @@ async def store_upload(request, path):
 
 async def change(request):
     action = request.match_info["action"]
+    if action == "stop":
+        stop_all_sounds()
+        return web.json_response({})
     if action == "output":
         sink = (await request.json())["sink"]
         if sink and sink not in await outputs():

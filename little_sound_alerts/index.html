@@ -72,6 +72,7 @@ $('source').onchange=()=>{$('pick').hidden=$('source').value==='upload';$('send'
 $('vol').oninput=()=>$('percent').textContent=$('vol').value+'%'
 for(const id of ['media','file'])$(id).onchange=()=>{$('label').value=$(id).value.split(/[\\/]/).pop().replace(/\.wav$/i,'').replace(/[_-]/g,' ')}
 $('add').onclick=()=>edit();$('cancel').onclick=()=>dialog.close()
+$('add').before(button('Stop All Sounds',async()=>{await api('stop',{});notify('All sounds stopped')},'danger'))
 $('refresh').onclick=()=>load().catch(e=>notify(e.message))
 $('sink').onchange=()=>api('output',{sink:$('sink').value}).catch(e=>{notify(e.message);load()})
 document.querySelector('form').onsubmit=async e=>{

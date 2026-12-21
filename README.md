@@ -23,9 +23,10 @@ a different button depending on whether anyone is home.
 
 ## Manage sounds
 
-- Press **Stop All Sounds** on the **Little Sound Alerts** device in Home
-  Assistant to stop the current sound or preview and clear any queued sounds.
-  You can also add the button to a dashboard or use **Button: Press** in an automation.
+- Press **Stop All Sounds** next to **Add sound** in the app to stop the
+  current sound or preview and clear queued sounds, even when MQTT is offline.
+  The **Little Sound Alerts** device in Home Assistant also has a **Stop All
+  Sounds** button you can add to a dashboard or press from an automation.
 - Use mono or stereo uncompressed PCM WAV files up to 10 minutes. Uploads
   can be up to 256 MiB. Uploaded copies live in app storage.
 - My media files stay in /media. Moving or renaming a source file breaks
