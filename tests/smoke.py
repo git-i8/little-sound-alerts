@@ -10,8 +10,10 @@ async def run():
  app.MEDIA.mkdir()
  wav=app.MEDIA/'Chime.wav'
  with wave.open(str(wav),'wb') as w:
-  w.setparams((1,2,44100,0,'NONE',''))
-  w.writeframes(bytes(8820))
+  w.setparams((1,2,16000,0,'NONE',''))
+  for _ in range(600):
+   w.writeframesraw(bytes(32000))
+ assert app.check(wav)==600 and wav.stat().st_size>16*1024*1024
  broker=Broker({'listeners':{'default':{'type':'tcp','bind':'127.0.0.1:18883'}}})
  await broker.start()
  os.environ['SUPERVISOR_TOKEN']='test'
@@ -47,8 +49,9 @@ async def run():
   await post('remove',key=k)
   await asyncio.sleep(.2)
   assert wav.exists() and app.topic(k) not in broker.retained_messages
-  r=await session.post('upload?name=Test&volume=50',data=wav.read_bytes())
-  assert r.status==200 and list(app.DATA.glob('*.wav'))
+  with wav.open('rb') as audio:
+   r=await session.post('upload?name=Test&volume=50',data=audio,chunked=True)
+  assert r.status==200 and next(app.DATA.glob('*.wav')).stat().st_size==wav.stat().st_size
   await post('remove',key=next(iter(app.state['sounds'])))
   assert not list(app.DATA.glob('*.wav'))
   print('PASS')

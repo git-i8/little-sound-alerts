@@ -17,8 +17,8 @@
 <div id="sources">
 <label>Source<select id="source"><option value="add">My media</option><option value="upload">Upload WAV</option></select></label>
 <label id="pick">WAV file<select id="media"></select></label>
-<label id="send">WAV file · under 16 MiB<input type="file" accept=".wav" id="file"></label>
-<small>Uncompressed PCM WAV · mono or stereo · up to 60 seconds</small>
+<label id="send">WAV file · up to 256 MiB<input type="file" accept=".wav" id="file"></label>
+<small>Uncompressed PCM WAV · mono or stereo · up to 10 minutes</small>
 </div>
 <label>Button name<input id="label" required maxlength="64" placeholder="Doorbell"></label>
 <label>Volume · <output id="percent"></output><input type="range" id="vol" min="0" max="100"></label>
@@ -81,6 +81,7 @@ document.querySelector('form').onsubmit=async e=>{
  if(key)await api('edit',{...data,key})
  else if($('source').value==='upload'){
  const f=$('file').files[0];if(!f)throw Error('Choose a WAV file')
+ if(f.size>256*1024*1024)throw Error('Choose a WAV file up to 256 MiB')
  await api('upload?'+new URLSearchParams(data),f)
  }else{if(!$('media').value)throw Error('Select a WAV file');await api('add',{...data,media:$('media').value})}
  dialog.close();await load()

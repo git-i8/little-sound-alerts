@@ -23,8 +23,8 @@ a different button depending on whether anyone is home.
 
 ## Manage sounds
 
-- Use mono or stereo uncompressed PCM WAV files up to 60 seconds. Uploads
-  must be under 16 MiB. Uploaded copies live in app storage.
+- Use mono or stereo uncompressed PCM WAV files up to 10 minutes. Uploads
+  can be up to 256 MiB. Uploaded copies live in app storage.
 - My media files stay in /media. Moving or renaming a source file breaks
   the link. Remove and add it again, then update any affected automations.
 - Edit preserves the button identity. Remove deletes the button and any

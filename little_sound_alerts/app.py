@@ -5,6 +5,9 @@ import paho.mqtt.client as mqtt
 
 DATA = Path("/data")
 MEDIA = Path("/media")
+MAX_AUDIO_SECONDS = 10 * 60
+MAX_UPLOAD_BYTES = 256 * 1024 * 1024
+FILE_CHUNK_BYTES = 256 * 1024
 state = {"id": uuid.uuid4().hex[:12], "sink": "", "sounds": {}, "removed": []}
 client = None
 status = "Connecting to MQTT…"
@@ -97,24 +100,32 @@ def local(name):
 def check(path):
     try:
         with wave.open(str(path)) as w:
-            if not 0 < w.getnframes() <= 60*w.getframerate() or w.getnchannels() not in (1,2):
-                raise ValueError("Choose mono or stereo audio up to 60 seconds")
-            if len(w.readframes(w.getnframes())) != w.getnframes()*w.getnchannels()*w.getsampwidth():
-                raise ValueError("Incomplete WAV")
+            frames = w.getnframes()
+            rate = w.getframerate()
+            channels = w.getnchannels()
+            if not 0 < frames <= MAX_AUDIO_SECONDS * rate or channels not in (1, 2):
+                raise ValueError("Choose mono or stereo audio up to 10 minutes")
+            frame_bytes = channels * w.getsampwidth()
+            frames_per_chunk = FILE_CHUNK_BYTES // frame_bytes
+            for offset in range(0, frames, frames_per_chunk):
+                count = min(frames_per_chunk, frames - offset)
+                if len(w.readframes(count)) != count * frame_bytes:
+                    raise ValueError("Incomplete WAV")
+            return frames / rate
     except (EOFError, wave.Error, ZeroDivisionError):
         raise ValueError("Use an uncompressed PCM WAV")
 
 
 async def play(sound):
     path = DATA / sound["upload"] if "upload" in sound else local(sound["media"])
-    check(path)
+    duration = await asyncio.to_thread(check, path)
     cmd = ["paplay", "--volume="+str(round(sound["volume"]*65536/100))]
     if state["sink"]:
         cmd.append("--device="+state["sink"])
     async with lock:
         proc = await asyncio.create_subprocess_exec(*cmd, str(path))
         try:
-            if await asyncio.wait_for(proc.wait(), 70):
+            if await asyncio.wait_for(proc.wait(), max(70, duration + 10)):
                 raise ValueError("Playback failed. Check the audio output.")
         except asyncio.TimeoutError:
             proc.kill()
@@ -164,6 +175,21 @@ async def snapshot(request):
         outputs=await outputs(), files=await asyncio.to_thread(library)))
 
 
+async def store_upload(request, path):
+    size = 0
+    try:
+        with path.open("wb") as output:
+            async for chunk in request.content.iter_chunked(FILE_CHUNK_BYTES):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise web.HTTPRequestEntityTooLarge(MAX_UPLOAD_BYTES, size)
+                output.write(chunk)
+        await asyncio.to_thread(check, path)
+    except (Exception, asyncio.CancelledError):
+        path.unlink(missing_ok=True)
+        raise
+
+
 async def change(request):
     action = request.match_info["action"]
     if action == "output":
@@ -174,27 +200,23 @@ async def change(request):
     elif action in ("add", "upload", "edit"):
         upload = action == "upload"
         data = request.query if upload else await request.json()
-        raw = await request.read() if upload else None
         key = data["key"] if action == "edit" else uuid.uuid4().hex[:16]
         name, volume = data["name"].strip(), int(data["volume"])
         if not 1 <= len(name) <= 64 or not 0 <= volume <= 100:
             raise ValueError("Enter a name and volume from 0 to 100")
-        if any(s["name"].casefold()==name.casefold() and k!=key for k,s in state["sounds"].items()):
-            raise ValueError("Choose another name")
         if upload:
             path = DATA / (key+".wav")
-            path.write_bytes(raw)
-            try:
-                check(path)
-            except Exception:
-                path.unlink()
-                raise
+            await store_upload(request, path)
             sound = {"upload":path.name}
         elif action == "add":
-            check(local(data["media"]))
+            await asyncio.to_thread(check, local(data["media"]))
             sound = {"media":data["media"]}
         else:
             sound = state["sounds"][key]
+        if any(s["name"].casefold()==name.casefold() and k!=key for k,s in state["sounds"].items()):
+            if upload:
+                path.unlink()
+            raise ValueError("Choose another name")
         state["sounds"][key] = dict(sound, name=name, volume=volume)
     else:
         key = (await request.json())["key"]
