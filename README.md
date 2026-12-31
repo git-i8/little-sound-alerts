@@ -27,6 +27,10 @@ a different button depending on whether anyone is home.
   current sound or preview and clear queued sounds, even when MQTT is offline.
   The **Little Sound Alerts** device in Home Assistant also has a **Stop All
   Sounds** button you can add to a dashboard or press from an automation.
+- For HA Pass, edit the guest link, add the **Stop All Sounds** **switch**
+  from Little Sound Alerts and save. Turning it on stops current and queued
+  alerts. It resets to off after half a second. Future alerts can play.
+  Share only this switch if guests should only be able to stop sounds.
 - Use mono or stereo uncompressed PCM WAV files up to 10 minutes. Uploads
   can be up to 256 MiB. Uploaded copies live in app storage.
 - My media files stay in /media. Moving or renaming a source file breaks

@@ -89,6 +89,9 @@ async def run():
     await asyncio.sleep(.05)
   stop=json.loads(broker.retained_messages[app.topic('stop_all')].data)
   assert stop['name']=='Stop All Sounds'
+  switch=json.loads(broker.retained_messages[app.switch_topic()].data)
+  assert switch['device']==stop['device'] and switch['unique_id']!=stop['unique_id']
+  assert broker.retained_messages[switch['state_topic']].data==b'OFF'
   await post('add',name='Chime',media='Chime.wav',volume=20)
   await asyncio.sleep(.2)
   k=next(iter(app.state['sounds']))
@@ -103,6 +106,17 @@ async def run():
    app.client.publish(payload['command_topic'],'PRESS')
    app.client.publish(stop['command_topic'],'PRESS')
    await asyncio.wait_for(current.stopped.wait(),3)
+
+   with patch.object(app.client,'publish',wraps=app.client.publish) as publish:
+    app.client.publish(payload['command_topic'],'PRESS')
+    _,current=await asyncio.wait_for(started.get(),3)
+    app.client.publish(payload['command_topic'],'PRESS')
+    app.client.publish(switch['command_topic'],'ON')
+    await asyncio.wait_for(current.stopped.wait(),3)
+    await asyncio.sleep(.7)
+    assert started.empty()
+    assert [c.args[1] for c in publish.call_args_list
+            if c.args[0]==switch['state_topic']]==['ON','OFF']
 
    await post('edit',key=k,name='New name',volume=10)
    preview=asyncio.create_task(post('play',key=k))

@@ -38,6 +38,22 @@ def advertise_button(key, name, icon, command_topic):
     client.publish(topic(key), json.dumps(payload), qos=1, retain=True)
 
 
+def switch_topic():
+    return f"homeassistant/switch/lsa_{state['id']}/stop_all/config"
+
+
+def reset_switch():
+    if client and client.is_connected():
+        client.publish(base()+"/stop_switch/state", "OFF", qos=1, retain=True)
+
+
+def press_switch():
+    stop_all_sounds()
+    if client and client.is_connected():
+        client.publish(base()+"/stop_switch/state", "ON", qos=1)
+        asyncio.get_running_loop().call_later(0.5, reset_switch)
+
+
 def advertise():
     if not client or not client.is_connected():
         return
@@ -46,6 +62,13 @@ def advertise():
     for key, sound in state["sounds"].items():
         advertise_button(key, sound["name"], "mdi:volume-high", base()+"/play/"+key)
     advertise_button("stop_all", "Stop All Sounds", "mdi:stop-circle-outline", base()+"/stop")
+    # HA Pass supports switches. Keep the native button and its ID intact.
+    switch = dict(name="Stop All Sounds", unique_id="lsa_"+state["id"]+"_stop_switch",
+                  icon="mdi:stop-circle-outline", command_topic=base()+"/stop_switch/set",
+                  state_topic=base()+"/stop_switch/state", availability_topic=base()+"/status",
+                  device=dict(identifiers=[base()], name="Little Sound Alerts"))
+    client.publish(switch_topic(), json.dumps(switch), qos=1, retain=True)
+    reset_switch()
     client.publish(base()+"/status", "online", retain=True)
 
 
@@ -74,13 +97,19 @@ async def broker():
 
     def connected(c, userdata, flags, reason, props):
         if not reason.is_failure:
-            c.subscribe([(base()+"/play/+", 0), (base()+"/stop", 0), ("homeassistant/status", 0)])
+            c.subscribe([(base()+"/play/+", 0), (base()+"/stop", 0),
+                         (base()+"/stop_switch/set", 0), ("homeassistant/status", 0)])
             loop.call_soon_threadsafe(advertise)
 
     def received(c, userdata, msg):
         if msg.topic == "homeassistant/status":
             if msg.payload == b"online":
                 loop.call_soon_threadsafe(advertise)
+        elif not msg.retain and msg.topic == base()+"/stop_switch/set":
+            if msg.payload == b"ON":
+                loop.call_soon_threadsafe(press_switch)
+            elif msg.payload == b"OFF":
+                loop.call_soon_threadsafe(reset_switch)
         elif not msg.retain and msg.payload == b"PRESS":
             loop.call_soon_threadsafe(handle_press, msg.topic)
 
