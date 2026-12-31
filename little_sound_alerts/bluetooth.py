@@ -1,4 +1,4 @@
-"""Handle AVRCP media commands during a Little Sound Alerts playback."""
+"""Watch Bluetooth output volume during a Little Sound Alerts playback."""
 import asyncio
 import logging
 import os
@@ -11,10 +11,12 @@ from dbus_fast.errors import AuthError, DBusError, InvalidAddressError
 
 LOG = logging.getLogger(__name__)
 BLUEZ = "org.bluez"
-MEDIA = "org.bluez.Media1"
 DEVICE = "org.bluez.Device1"
-PLAYER = "org.mpris.MediaPlayer2.Player"
-PLAYER_PATH = "/org/mpris/MediaPlayer2"
+TRANSPORT = "org.bluez.MediaTransport1"
+OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+DBUS = "org.freedesktop.DBus"
+A2DP_SOURCE = Variant("s", "0000110a-0000-1000-8000-00805f9b34fb")
 BLUETOOTH_SINK = re.compile(r"bluez_(?:sink|output)\.((?:[0-9A-F]{2}_){5}[0-9A-F]{2})(?:\.|$)", re.I)
 
 
@@ -35,18 +37,7 @@ async def default_sink():
             await proc.communicate()
 
 
-def connected_adapter(objects, address):
-    for interfaces in objects.values():
-        device = interfaces.get(DEVICE, {})
-        if (device.get("Address") == Variant("s", address)
-                and device.get("Connected") == Variant("b", True)):
-            adapter = device["Adapter"].value
-            if MEDIA in objects.get(adapter, {}):
-                return adapter
-    return None
-
-
-async def bluez_call(bus, destination, path, interface, member, signature="", body=None):
+async def dbus_call(bus, destination, path, interface, member, signature="", body=None):
     reply = await asyncio.wait_for(bus.call(Message(
         destination=destination, path=path, interface=interface, member=member,
         signature=signature, body=body or [],
@@ -65,30 +56,59 @@ async def watch_playback(sink, stop):
         bus = MessageBus(bus_type=BusType.SYSTEM)
         try:
             await asyncio.wait_for(bus.connect(), 3)
-            reply = await bluez_call(bus, BLUEZ, "/", "org.freedesktop.DBus.ObjectManager",
-                                    "GetManagedObjects")
+            for rule in (
+                f"interface='{PROPERTIES}',member='PropertiesChanged',arg0='{TRANSPORT}'",
+                f"interface='{OBJECT_MANAGER}',path='/'",
+            ):
+                await dbus_call(bus, DBUS, "/org/freedesktop/DBus", DBUS, "AddMatch", "s",
+                                [f"type='signal',sender='{BLUEZ}',{rule}"])
+
+            reply = await dbus_call(bus, BLUEZ, "/", OBJECT_MANAGER, "GetManagedObjects")
             owner = reply.sender
-            adapter = connected_adapter(reply.body[0], address)
-            if not adapter:
-                return
+            objects, = reply.body
+            devices = {
+                path for path, interfaces in objects.items()
+                if interfaces.get(DEVICE, {}).get("Address") == Variant("s", address)
+            }
+            volumes = {}
 
-            def handle_command(message):
-                if (message.message_type == MessageType.METHOD_CALL and message.path == PLAYER_PATH
-                        and message.interface == PLAYER and message.sender == owner
-                        and not message.signature and message.member in {"Play", "Pause", "PlayPause"}):
+            def add_transport(path, interfaces):
+                transport = interfaces.get(TRANSPORT, {})
+                device = transport.get("Device")
+                if device and device.value in devices and transport.get("UUID") == A2DP_SOURCE:
+                    volumes[path] = transport.get("Volume")
+
+            for path, interfaces in objects.items():
+                add_transport(path, interfaces)
+
+            def volume_changed(message):
+                if message.message_type != MessageType.SIGNAL or message.sender != owner:
+                    return
+                if message.interface == OBJECT_MANAGER:
+                    if message.member == "InterfacesAdded":
+                        add_transport(*message.body)
+                    elif message.member == "InterfacesRemoved":
+                        path, interfaces = message.body
+                        if TRANSPORT in interfaces:
+                            volumes.pop(path, None)
+                    return
+                if (message.interface != PROPERTIES or message.member != "PropertiesChanged"
+                        or message.signature != "sa{sv}as" or message.path not in volumes):
+                    return
+                interface, changed, invalidated = message.body
+                if interface != TRANSPORT:
+                    return
+                current = changed.get("Volume")
+                if current is None and "Volume" not in invalidated:
+                    return
+                previous = volumes[message.path]
+                volumes[message.path] = current
+                if previous is not None and current is not None and current.value > previous.value:
                     stop()
-                    return Message.new_method_return(message)
-                return None
 
-            bus.add_message_handler(handle_command)
-            properties = {name: Variant("b", True) for name in ("CanControl", "CanPlay", "CanPause")}
-            properties["PlaybackStatus"] = Variant("s", "Playing")
-            properties["Identity"] = Variant("s", "Little Sound Alerts")
-            await bluez_call(bus, owner, adapter, MEDIA, "RegisterPlayer", "oa{sv}",
-                             [PLAYER_PATH, properties])
+            bus.add_message_handler(volume_changed)
             await asyncio.shield(bus.wait_for_disconnect())
         finally:
-            # BlueZ removes the registration when this dedicated connection closes.
             bus.disconnect()
             if bus.unique_name is not None:
                 with suppress(OSError, EOFError, TimeoutError):

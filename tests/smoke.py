@@ -24,42 +24,49 @@ class PlaybackStub:
 
 class BlueZStub:
  owner = ':1.5'
- adapter = '/org/bluez/hci0'
+ device = '/org/bluez/hci0/dev_00_11_22_33_44_55'
+ transport = device + '/fd0'
+ other_device = '/org/bluez/hci0/dev_00_11_22_33_44_66'
  sink = 'bluez_output.00_11_22_33_44_55.1'
  unique_name = ':1.6'
 
  def __init__(self):
-  self.registered = asyncio.Event()
+  self.watching = asyncio.Event()
   self.disconnected = asyncio.Event()
 
  async def connect(self):
   return self
 
  async def call(self, message):
-  if message.member == 'GetManagedObjects':
-   assert message.destination == bluetooth.BLUEZ
-   objects = {
-    self.adapter: {bluetooth.MEDIA: {}},
-    self.adapter + '/dev_00_11_22_33_44_55': {bluetooth.DEVICE: {
-     'Address': Variant('s', '00:11:22:33:44:55'),
-     'Adapter': Variant('o', self.adapter),
-     'Connected': Variant('b', True),
-    }},
-   }
-   return Message(message_type=MessageType.METHOD_RETURN, reply_serial=1,
-                  sender=self.owner, signature='a{oa{sa{sv}}}', body=[objects])
-  assert message.member == 'RegisterPlayer' and message.path == self.adapter
-  assert message.destination == self.owner and message.body[0] == bluetooth.PLAYER_PATH
-  assert message.body[1]['CanPause'].value and message.body[1]['PlaybackStatus'].value == 'Playing'
-  self.registered.set()
-  return Message.new_method_return(Message(path=self.adapter, member='RegisterPlayer', serial=1))
+  if message.member == 'AddMatch':
+   assert message.destination == bluetooth.DBUS and "sender='org.bluez'" in message.body[0]
+   return Message(message_type=MessageType.METHOD_RETURN, reply_serial=1)
+  assert message.member == 'GetManagedObjects' and message.destination == bluetooth.BLUEZ
+  objects = {
+   self.device: {bluetooth.DEVICE: {'Address': Variant('s', '00:11:22:33:44:55')}},
+   self.transport: self.transport_interfaces(self.device),
+   self.other_device: {bluetooth.DEVICE: {'Address': Variant('s', '00:11:22:33:44:66')}},
+   self.other_device + '/fd0': self.transport_interfaces(self.other_device),
+  }
+  return Message(message_type=MessageType.METHOD_RETURN, reply_serial=1,
+                 sender=self.owner, signature='a{oa{sa{sv}}}', body=[objects])
+
+ def transport_interfaces(self, device):
+  return {bluetooth.TRANSPORT: {
+   'Device': Variant('o', device),
+   'UUID': bluetooth.A2DP_SOURCE,
+   'Volume': Variant('q', 20),
+  }}
 
  def add_message_handler(self, handler):
   self.handler = handler
+  self.watching.set()
 
- def press(self, command, sender=None):
-  return self.handler(Message(path=bluetooth.PLAYER_PATH, interface=bluetooth.PLAYER,
-                              member=command, sender=sender or self.owner, serial=1))
+ def volume(self, level, path=None, sender=None):
+  self.handler(Message(message_type=MessageType.SIGNAL, path=path or self.transport,
+                       interface=bluetooth.PROPERTIES, member='PropertiesChanged',
+                       signature='sa{sv}as', sender=sender or self.owner,
+                       body=[bluetooth.TRANSPORT, {'Volume': Variant('q', level)}, []]))
 
  def disconnect(self):
   self.disconnected.set()
@@ -129,20 +136,37 @@ async def run():
    assert current.stopped.is_set()
 
    # Test the Bluetooth stop path while MQTT is offline and a preview is running.
-   for command in ('Play', 'Pause', 'PlayPause'):
-    bluez=BlueZStub()
-    with (patch.object(bluetooth, 'default_sink', return_value=bluez.sink),
-          patch.object(bluetooth, 'MessageBus', return_value=bluez)):
-     preview=asyncio.create_task(post('play',key=k))
-     _,current=await asyncio.wait_for(started.get(),3)
-     await asyncio.wait_for(bluez.registered.wait(),3)
-     queued=asyncio.create_task(app.trigger(k, app.playback_stopped))
-     await asyncio.sleep(0)
-     assert bluez.press(command, sender=':1.7') is None
-     assert bluez.press('Next') is None and not current.stopped.is_set()
-     assert bluez.press(command).message_type == MessageType.METHOD_RETURN
-     await asyncio.wait_for(asyncio.gather(preview,queued),3)
-     assert current.stopped.is_set() and started.empty() and bluez.disconnected.is_set()
+   bluez=BlueZStub()
+   with (patch.object(bluetooth, 'default_sink', return_value=bluez.sink),
+         patch.object(bluetooth, 'MessageBus', return_value=bluez)):
+    preview=asyncio.create_task(post('play',key=k))
+    _,current=await asyncio.wait_for(started.get(),3)
+    await asyncio.wait_for(bluez.watching.wait(),3)
+    stopped=app.playback_stopped
+    queued=asyncio.create_task(app.trigger(k, stopped))
+    await asyncio.sleep(0)
+    for command in ('Play', 'Pause', 'PlayPause'):
+     bluez.handler(Message(path='/org/mpris/MediaPlayer2', interface='org.mpris.MediaPlayer2.Player',
+                           member=command, sender=bluez.owner, serial=1))
+    bluez.volume(25, sender=':1.7')
+    bluez.volume(25, path=bluez.other_device + '/fd0')
+    bluez.volume(20)
+    bluez.volume(15)
+    assert not stopped.is_set()
+    bluez.handler(Message(message_type=MessageType.SIGNAL, path='/',
+                          interface=bluetooth.OBJECT_MANAGER, member='InterfacesRemoved',
+                          sender=bluez.owner, signature='oas',
+                          body=[bluez.transport, [bluetooth.TRANSPORT]]))
+    bluez.volume(25)
+    assert not stopped.is_set()
+    replacement=bluez.device + '/fd1'
+    bluez.handler(Message(message_type=MessageType.SIGNAL, path='/',
+                          interface=bluetooth.OBJECT_MANAGER, member='InterfacesAdded',
+                          sender=bluez.owner, signature='oa{sa{sv}}',
+                          body=[replacement, bluez.transport_interfaces(bluez.device)]))
+    bluez.volume(21, path=replacement)
+    await asyncio.wait_for(asyncio.gather(preview,queued),3)
+    assert current.stopped.is_set() and started.empty() and bluez.disconnected.is_set()
   await post('remove',key=k)
 
   broker_available=True
