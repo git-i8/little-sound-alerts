@@ -3,6 +3,7 @@ from contextlib import suppress
 from pathlib import Path
 from aiohttp import web, ClientResponseError, ClientSession
 import paho.mqtt.client as mqtt
+from bluetooth import watch_playback
 
 DATA = Path("/data")
 MEDIA = Path("/media")
@@ -179,9 +180,10 @@ def check(path):
 
 
 async def play(sound, stopped):
+    sink = state["sink"]
     cmd = ["paplay", "--volume="+str(round(sound["volume"]*65536/100))]
-    if state["sink"]:
-        cmd.append("--device="+state["sink"])
+    if sink:
+        cmd.append("--device="+sink)
     async with lock:
         if stopped.is_set():
             return
@@ -192,6 +194,12 @@ async def play(sound, stopped):
         proc = await asyncio.create_subprocess_exec(*cmd, str(path))
         finished = asyncio.create_task(proc.wait())
         stop_requested = asyncio.create_task(stopped.wait())
+
+        def bluetooth_stop():
+            if not stopped.is_set() and proc.returncode is None:
+                stop_all_sounds()
+
+        bluetooth = asyncio.create_task(watch_playback(sink, bluetooth_stop))
         try:
             await asyncio.wait((finished, stop_requested), timeout=max(70, duration + 10),
                                return_when=asyncio.FIRST_COMPLETED)
@@ -202,11 +210,12 @@ async def play(sound, stopped):
             if finished.result():
                 raise ValueError("Playback failed. Check the audio output.")
         finally:
+            bluetooth.cancel()
             stop_requested.cancel()
             if proc.returncode is None:
                 with suppress(ProcessLookupError):
                     proc.kill()
-            await asyncio.gather(finished, stop_requested, return_exceptions=True)
+            await asyncio.gather(finished, stop_requested, bluetooth, return_exceptions=True)
 
 
 async def trigger(key, stopped):

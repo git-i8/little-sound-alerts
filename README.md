@@ -27,6 +27,10 @@ a different button depending on whether anyone is home.
   current sound or preview and clear queued sounds, even when MQTT is offline.
   The **Little Sound Alerts** device in Home Assistant also has a **Stop All
   Sounds** button you can add to a dashboard or press from an automation.
+- While an alert is playing through a Bluetooth speaker or headset, press its
+  play/pause button to stop the alert and clear the queue. This works with
+  devices connected to the Home Assistant host that send AVRCP media commands
+  to Little Sound Alerts. Another media player may already receive those commands.
 - For HA Pass, edit the guest link, add the **Stop All Sounds** **switch**
   from Little Sound Alerts and save. Turning it on stops current and queued
   alerts. It resets to off after half a second. Future alerts can play.
@@ -54,7 +58,7 @@ Optionally add your repository URL to that file under url. For local testing,
 copy little_sound_alerts into the /addons share and refresh the app store.
 No companion integration or script is required.
 
-Run the isolated smoke test on Python 3.12 with aiohttp, paho-mqtt 2.1 and
-amqtt installed using `PYTHONPATH=little_sound_alerts python tests/smoke.py`.
-It uses a loopback broker, a simulated Supervisor service, and a playback
-stub. It bypasses ingress only within the test process.
+Run the isolated smoke test on Python 3.12 with aiohttp, paho-mqtt 2.1,
+dbus-fast and amqtt installed using `PYTHONPATH=little_sound_alerts python tests/smoke.py`.
+It uses a loopback broker, a simulated Supervisor service, and playback and
+BlueZ stubs. It bypasses ingress only within the test process.

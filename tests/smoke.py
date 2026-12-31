@@ -3,7 +3,9 @@ from pathlib import Path
 from unittest.mock import patch
 from amqtt.broker import Broker
 from aiohttp import web
+from dbus_fast import Message, MessageType, Variant
 import app
+import bluetooth
 
 
 class PlaybackStub:
@@ -18,6 +20,52 @@ class PlaybackStub:
  def kill(self):
   self.returncode=-9
   self.stopped.set()
+
+
+class BlueZStub:
+ owner = ':1.5'
+ adapter = '/org/bluez/hci0'
+ sink = 'bluez_output.00_11_22_33_44_55.1'
+ unique_name = ':1.6'
+
+ def __init__(self):
+  self.registered = asyncio.Event()
+  self.disconnected = asyncio.Event()
+
+ async def connect(self):
+  return self
+
+ async def call(self, message):
+  if message.member == 'GetManagedObjects':
+   assert message.destination == bluetooth.BLUEZ
+   objects = {
+    self.adapter: {bluetooth.MEDIA: {}},
+    self.adapter + '/dev_00_11_22_33_44_55': {bluetooth.DEVICE: {
+     'Address': Variant('s', '00:11:22:33:44:55'),
+     'Adapter': Variant('o', self.adapter),
+     'Connected': Variant('b', True),
+    }},
+   }
+   return Message(message_type=MessageType.METHOD_RETURN, reply_serial=1,
+                  sender=self.owner, signature='a{oa{sa{sv}}}', body=[objects])
+  assert message.member == 'RegisterPlayer' and message.path == self.adapter
+  assert message.destination == self.owner and message.body[0] == bluetooth.PLAYER_PATH
+  assert message.body[1]['CanPause'].value and message.body[1]['PlaybackStatus'].value == 'Playing'
+  self.registered.set()
+  return Message.new_method_return(Message(path=self.adapter, member='RegisterPlayer', serial=1))
+
+ def add_message_handler(self, handler):
+  self.handler = handler
+
+ def press(self, command, sender=None):
+  return self.handler(Message(path=bluetooth.PLAYER_PATH, interface=bluetooth.PLAYER,
+                              member=command, sender=sender or self.owner, serial=1))
+
+ def disconnect(self):
+  self.disconnected.set()
+
+ async def wait_for_disconnect(self):
+  await self.disconnected.wait()
 
 
 async def run():
@@ -79,6 +127,22 @@ async def run():
    await post('stop')
    await asyncio.wait_for(preview,3)
    assert current.stopped.is_set()
+
+   # Test the Bluetooth stop path while MQTT is offline and a preview is running.
+   for command in ('Play', 'Pause', 'PlayPause'):
+    bluez=BlueZStub()
+    with (patch.object(bluetooth, 'default_sink', return_value=bluez.sink),
+          patch.object(bluetooth, 'MessageBus', return_value=bluez)):
+     preview=asyncio.create_task(post('play',key=k))
+     _,current=await asyncio.wait_for(started.get(),3)
+     await asyncio.wait_for(bluez.registered.wait(),3)
+     queued=asyncio.create_task(app.trigger(k, app.playback_stopped))
+     await asyncio.sleep(0)
+     assert bluez.press(command, sender=':1.7') is None
+     assert bluez.press('Next') is None and not current.stopped.is_set()
+     assert bluez.press(command).message_type == MessageType.METHOD_RETURN
+     await asyncio.wait_for(asyncio.gather(preview,queued),3)
+     assert current.stopped.is_set() and started.empty() and bluez.disconnected.is_set()
   await post('remove',key=k)
 
   broker_available=True
@@ -139,4 +203,5 @@ async def run():
  await anext(ctx,None)
  await runner.cleanup()
  await broker.shutdown()
-asyncio.run(run())
+with patch.object(bluetooth, 'default_sink', return_value='alsa_output.usb'):
+ asyncio.run(run())
